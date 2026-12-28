@@ -44,6 +44,8 @@ reproducible.
 
 ## Architecture
 
+![ForgeDB architecture](docs/architecture.svg)
+
 - `raft/` — pure Raft state machine with no clock, network, disk, goroutine,
   or global-randomness dependency. Drivers feed `Tick`, `Step`, and `Propose`,
   and consume state changes through `Ready`/`Advance` (separating uncommitted
