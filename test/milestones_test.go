@@ -378,6 +378,126 @@ var kvModel = porcupine.Model{
 }
 
 func TestM6_LinearizableKV(t *testing.T) {
+	runM6LinearizableKV(t, 60_000, nil)
+}
+
+func TestM6_LinearizableKVLeaderChange(t *testing.T) {
+	var (
+		isolated   bool
+		oldLeader  raft.NodeID
+		newLeader  raft.NodeID
+		oldTerm    raft.Term
+		newTerm    raft.Term
+		allAtLeast = func(completed map[uint64]int, n int) bool {
+			for c := uint64(1); c <= 4; c++ {
+				if completed[c] < n {
+					return false
+				}
+			}
+			return true
+		}
+	)
+
+	runM6LinearizableKV(t, 25_000, func(s *sim.Sim, completed map[uint64]int, lastApplied raft.Index) {
+		if isolated || !allAtLeast(completed, 3) {
+			return
+		}
+		l1, ok := s.Leader()
+		if !ok {
+			return
+		}
+		oldLeader = l1
+		oldTerm = s.Node(l1).Status().Term
+		s.Isolate(l1)
+		isolated = true
+
+		if !s.RunUntil(10_000, func() bool {
+			l2, ok := s.Leader()
+			return ok && l2 != l1
+		}) {
+			t.Fatalf("no new leader elected after isolating leader %d", l1)
+		}
+		l2, _ := s.Leader()
+		newLeader = l2
+		newTerm = s.Node(l2).Status().Term
+		t.Logf("leader changed: %d (term %d) -> %d (term %d) at lastAppliedIndex=%d", oldLeader, oldTerm, newLeader, newTerm, lastApplied)
+	})
+
+	if !isolated || newLeader == 0 || newLeader == oldLeader {
+		t.Fatalf("expected leader change, got isolated=%t old=%d new=%d", isolated, oldLeader, newLeader)
+	}
+}
+
+func TestM6_LinearizableKVRestartReplay(t *testing.T) {
+	var (
+		phase      int
+		crashedID  raft.NodeID
+		secondID   raft.NodeID
+		restarted  bool
+		allAtLeast = func(completed map[uint64]int, n int) bool {
+			for c := uint64(1); c <= 4; c++ {
+				if completed[c] < n {
+					return false
+				}
+			}
+			return true
+		}
+	)
+
+	runM6LinearizableKV(t, 25_000, func(s *sim.Sim, completed map[uint64]int, lastApplied raft.Index) {
+		switch phase {
+		case 0:
+			if !allAtLeast(completed, 3) {
+				return
+			}
+			l1, ok := s.Leader()
+			if !ok {
+				return
+			}
+			crashedID = l1
+			t.Logf("crashing leader %d at lastAppliedIndex=%d", crashedID, lastApplied)
+			s.Crash(crashedID)
+			if !s.RunUntil(10_000, func() bool {
+				l2, ok := s.Leader()
+				return ok && l2 != crashedID
+			}) {
+				t.Fatalf("no new leader elected after crashing leader %d", crashedID)
+			}
+			secondID, _ = s.Leader()
+			t.Logf("new leader after crash: %d (term %d)", secondID, s.Node(secondID).Status().Term)
+			phase = 1
+		case 1:
+			if !allAtLeast(completed, 6) {
+				return
+			}
+			s.Restart(crashedID)
+			restarted = true
+			if !s.RunUntil(5_000, func() bool {
+				return len(s.Applied(crashedID)) >= int(lastApplied)
+			}) {
+				t.Fatalf("restarted node %d did not replay up to index %d (got %d)", crashedID, lastApplied, len(s.Applied(crashedID)))
+			}
+			t.Logf("restarted node %d replayed %d entries; isolating leader %d", crashedID, len(s.Applied(crashedID)), secondID)
+			s.Isolate(secondID)
+			if !s.RunUntil(10_000, func() bool {
+				l3, ok := s.Leader()
+				return ok && l3 != secondID
+			}) {
+				t.Fatalf("no new leader elected after isolating leader %d", secondID)
+			}
+			l3, _ := s.Leader()
+			t.Logf("leader after isolating %d: %d (term %d)", secondID, l3, s.Node(l3).Status().Term)
+			phase = 2
+		}
+	})
+
+	if phase != 2 || !restarted {
+		t.Fatalf("expected crash/restart/replay phases to complete, got phase=%d restarted=%t", phase, restarted)
+	}
+}
+
+func runM6LinearizableKV(t *testing.T, durationMs int64, hook func(s *sim.Sim, completed map[uint64]int, lastApplied raft.Index)) {
+	t.Helper()
 	s := sim.New(sim.Config{Seed: 42, N: 5})
 	if !s.RunUntil(5_000, func() bool { _, ok := s.Leader(); return ok }) {
 		t.Fatal("no leader elected")
@@ -464,28 +584,33 @@ func TestM6_LinearizableKV(t *testing.T) {
 		}(c)
 	}
 
-	deadline := s.Now() + 60_000 // 60 virtual seconds
+	deadline := s.Now() + durationMs
 	kvState := kv.NewStateMachine()
-	appliedCount := make(map[raft.NodeID]int)
+	var lastAppliedIndex raft.Index
+	completedByClient := make(map[uint64]int)
 	pending := make(map[uint64]pendingOp)
 	var waiting []clientReq
 	var reqID uint64
 
-	// processApplied reads the current leader's applied entries that this test
-	// has not handled yet (tracked per node in appliedCount), applies each
-	// committed command to the shared KV state machine, and completes the
-	// matching pending request, if any, with a successful response.
+	// processApplied reads the current leader's applied entries that the shared
+	// KV state machine has not processed yet (tracked globally via
+	// lastAppliedIndex), applies each committed command in contiguous index
+	// order, and completes the matching pending request, if any, with a
+	// successful response.
 	processApplied := func() {
 		l, ok := s.Leader()
 		if !ok {
 			return
 		}
-		applied := s.Applied(l)
-		idx := appliedCount[l]
-		for idx < len(applied) {
-			entry := applied[idx]
-			idx++
+		for _, entry := range s.Applied(l) {
+			if entry.Index <= lastAppliedIndex {
+				continue
+			}
+			if entry.Index != lastAppliedIndex+1 {
+				t.Fatalf("non-contiguous applied entry index %d, want %d", entry.Index, lastAppliedIndex+1)
+			}
 			if len(entry.Data) == 0 {
+				lastAppliedIndex = entry.Index
 				continue
 			}
 			cmd, err := kv.UnmarshalCommand(entry.Data)
@@ -496,6 +621,8 @@ func TestM6_LinearizableKV(t *testing.T) {
 			if err != nil {
 				t.Fatalf("apply committed KV command at index %d: %v", entry.Index, err)
 			}
+			lastAppliedIndex = entry.Index
+			completedByClient[cmd.ClientID]++
 			out := kvOutput{Value: result.Value, Found: result.Found}
 
 			if p, exists := pending[cmd.RequestID]; exists {
@@ -508,7 +635,6 @@ func TestM6_LinearizableKV(t *testing.T) {
 				}
 			}
 		}
-		appliedCount[l] = idx
 	}
 
 	for s.Now() < deadline {
@@ -567,6 +693,11 @@ func TestM6_LinearizableKV(t *testing.T) {
 
 		// 4. Process newly applied entries on the leader
 		processApplied()
+
+		if hook != nil {
+			hook(s, completedByClient, lastAppliedIndex)
+			processApplied()
+		}
 
 		runtime.Gosched()
 	}
