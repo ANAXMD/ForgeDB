@@ -94,9 +94,14 @@ reproducible.
   reject directory fsync; that error is returned too and is not ignored. The
   in-memory `MemFS` has no directory, so the simulator does not model directory
   entries.
-- `kv/` — deterministic Put/Get state machine with JSON command encoding,
-  per-client request deduplication, and a 1 MiB maximum encoded command size
-  enforced at the marshal/unmarshal boundary.
+- `kv/` — deterministic Put/Get state machine with JSON command encoding and
+  per-client request deduplication. Deduplication retains one completed
+  request and its result per client, regardless of how many requests that
+  client makes. The 1 MiB maximum command size applies to encoded commands at
+  the `MarshalCommand` and `UnmarshalCommand` boundaries; direct calls to
+  `Apply` do not enforce it. This is not a global memory bound: actual memory
+  depends on the number of clients and the in-memory representation of
+  commands and results, and there is no eviction or expiry.
 - `test/` — multi-seed Raft milestone tests and a concurrent KV history checked
   for linearizability by Porcupine.
 - `cmd/trace/` and `web/` — trace export command and dependency-free browser

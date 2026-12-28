@@ -21,11 +21,16 @@ var (
 	ErrInvalidCommand    = errors.New("kv: invalid command")
 	ErrUnknownOp         = errors.New("kv: unknown operation")
 	ErrRequestIDConflict = errors.New("kv: request ID reused with different command")
+	ErrStaleRequest      = errors.New("kv: stale request ID")
 	ErrCommandTooLarge   = errors.New("kv: command too large")
 )
 
 // Command is one operation submitted through Raft.
-// Request IDs are unique within a client.
+//
+// Client contract: a client uses strictly increasing request IDs and has at most
+// one unresolved request at a time. It may retry its latest request with the
+// identical command, any number of times, until it gets a result; it must not
+// send a newer request before then.
 type Command struct {
 	ClientID  uint64 `json:"client_id"`
 	RequestID uint64 `json:"request_id"`
@@ -47,15 +52,23 @@ type completedRequest struct {
 
 // StateMachine is deterministic when Apply is called serially in committed
 // Raft log order.
+//
+// It retains exactly one completed request per client: the latest one, with its
+// result, however many requests the client has made. This is a count of retained
+// records, not a byte bound: actual memory depends on the in-memory
+// representation of that command and result (Go strings, map overhead), the
+// number of distinct clients is not bounded, and MaxCommandSize applies only to
+// the encoded form where commands pass through MarshalCommand and
+// UnmarshalCommand.
 type StateMachine struct {
 	values  map[string]string
-	clients map[uint64]map[uint64]completedRequest
+	clients map[uint64]completedRequest // latest completed request per client
 }
 
 func NewStateMachine() *StateMachine {
 	return &StateMachine{
 		values:  make(map[string]string),
-		clients: make(map[uint64]map[uint64]completedRequest),
+		clients: make(map[uint64]completedRequest),
 	}
 }
 
@@ -100,8 +113,20 @@ func UnmarshalCommand(data []byte) (Command, error) {
 	return cmd, nil
 }
 
-// Apply applies one committed command. Replaying an identical client request
-// returns its original result without applying the operation again.
+// Apply applies one committed command, deduplicated per client against that
+// client's latest completed request:
+//
+//   - same request ID, identical command: the original result is returned and
+//     the operation is not executed again;
+//   - same request ID, different command: ErrRequestIDConflict;
+//   - older request ID: ErrStaleRequest;
+//   - newer request ID: the operation is executed and replaces the retained
+//     record.
+//
+// Only a successfully executed command changes state or advances the client's
+// latest request ID; invalid, conflicting and stale commands leave the state
+// machine untouched. The outcome depends only on the state and the command, so
+// replaying the same log in order gives the same results everywhere.
 func (sm *StateMachine) Apply(cmd Command) (Result, error) {
 	if sm == nil {
 		return Result{}, ErrInvalidCommand
@@ -110,12 +135,16 @@ func (sm *StateMachine) Apply(cmd Command) (Result, error) {
 		return Result{}, err
 	}
 
-	requests := sm.clients[cmd.ClientID]
-	if previous, exists := requests[cmd.RequestID]; exists {
-		if previous.command != cmd {
-			return Result{}, ErrRequestIDConflict
+	if latest, exists := sm.clients[cmd.ClientID]; exists {
+		switch {
+		case cmd.RequestID == latest.command.RequestID:
+			if latest.command != cmd {
+				return Result{}, ErrRequestIDConflict
+			}
+			return latest.result, nil
+		case cmd.RequestID < latest.command.RequestID:
+			return Result{}, ErrStaleRequest
 		}
-		return previous.result, nil
 	}
 
 	var result Result
@@ -132,11 +161,7 @@ func (sm *StateMachine) Apply(cmd Command) (Result, error) {
 		return Result{}, ErrUnknownOp
 	}
 
-	if requests == nil {
-		requests = make(map[uint64]completedRequest)
-		sm.clients[cmd.ClientID] = requests
-	}
-	requests[cmd.RequestID] = completedRequest{
+	sm.clients[cmd.ClientID] = completedRequest{
 		command: cmd,
 		result:  result,
 	}
