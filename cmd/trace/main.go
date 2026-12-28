@@ -60,7 +60,7 @@ func main() {
 			}
 		}
 		if !accepted {
-			fmt.Fprintf(os.Stderr, "could not propose command %d after 100 attempts\\n", i+1)
+			fmt.Fprintf(os.Stderr, "could not propose command %d after 100 attempts\n", i+1)
 			os.Exit(1)
 		}
 		s.Run(50)

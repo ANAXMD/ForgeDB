@@ -115,8 +115,6 @@ func New(cfg Config, p Persisted) Node {
 	return n
 }
 
-// ---------- plumbing (done) ----------
-
 func (n *raftNode) lastIndex() Index { return Index(len(n.log)) }
 
 func (n *raftNode) lastTerm() Term {

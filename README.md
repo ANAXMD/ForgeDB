@@ -44,16 +44,23 @@ reproducible.
 
 ## Architecture
 
-- `raft/` — pure Raft state machine. It has no clock, network, disk, goroutine,
-  or global-randomness dependency. The driver supplies ticks and messages and
-  consumes `Ready` output.
+- `raft/` — pure Raft state machine with no clock, network, disk, goroutine,
+  or global-randomness dependency. Drivers feed `Tick`, `Step`, and `Propose`,
+  and consume state changes through `Ready`/`Advance` (separating uncommitted
+  outbound state from confirmed persistence and commit advancement). Supports
+  `PreVote` (prevents partitioned or stale nodes from bumping cluster terms)
+  and `CheckQuorum` (leaders step down if they lose quorum contact, and peers
+  with active leader leases reject higher-term votes). Replication uses
+  bounded `AppendEntries` batching (`Config.MaxAppendBytes`, 4 MiB default)
+  and `RejectHint` fast-backoff on log-conflict rejections.
 - `sim/` — deterministic discrete-event simulator with seeded message delay,
-  loss, duplication, partitions, crashes, restarts, and safety checks. Each
-  simulated node persists to the real `wal/` package on an in-memory file
-  (`wal.MemFS`, where unsynced bytes are lost on a crash), so every restart in
-  the milestone and fuzz tests runs the real recovery code. `Config.FakeDisk`
-  selects the older in-memory fake disk; a test checks that both give identical
-  traces.
+  loss, duplication, partitions, crashes, restarts, and continuous safety
+  checks (ElectionSafety, LeaderCompleteness, LogMatching, and
+  StateMachineSafety). Each simulated node persists to the real `wal/` package
+  on an in-memory file (`wal.MemFS`, where unsynced bytes are lost on a crash),
+  so every restart in the milestone and fuzz tests runs the real recovery code.
+  `Config.FakeDisk` selects the older in-memory fake disk; a test checks that
+  both give identical traces.
 - `wal/` — append-only, checksummed WAL for Raft hard state and log suffixes.
   `Save` queues changes; `Sync` makes them durable; `Open` recovers synced data.
   Every record has its own header checksum (verified before the length is

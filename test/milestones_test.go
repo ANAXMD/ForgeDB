@@ -1,8 +1,8 @@
-// Milestone tests. These are RED on purpose: they run against the real
-// raft.New and fail until you implement each milestone. Work top to bottom.
+// Milestone tests for Raft consensus, crash recovery, disruption protection,
+// and linearizable KV execution.
 //
-//	go test ./test -run M2 -v
-//	go test ./test -seed=48213 -run M2 -v     # replay one exact run
+//	go test -mod=vendor ./test -run M2 -v
+//	go test -mod=vendor ./test -seed=48213 -run M2 -v     # replay one exact run
 package test
 
 import (
@@ -736,8 +736,6 @@ func runM6LinearizableKV(t *testing.T, durationMs int64, hook func(s *sim.Sim, c
 		t.Fatalf("history of %d operations is NOT linearizable", len(history))
 	}
 }
-
-var _ = raft.Follower // keep the import until you use raft types in later tests
 
 // TestM5_OneWayPartitionDoesNotDisruptLeader verifies that a follower
 // unable to receive leader messages cannot disrupt the healthy majority.
