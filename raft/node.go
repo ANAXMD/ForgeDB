@@ -253,8 +253,6 @@ func (n *raftNode) Advance() {
 	}
 }
 
-// ---------- the actual Raft (YOUR WORK) ----------
-
 // Tick advances logical time by one unit.
 func (n *raftNode) Tick() {
 	switch n.role {

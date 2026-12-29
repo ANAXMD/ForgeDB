@@ -12,7 +12,7 @@ import (
 // run; tests call Violations()/MustBeSafe at the end so you see the first
 // violation together with the seed that reproduces it.
 //
-// NOTE: this is O(N^2 * log length) per event. Fine for a skeleton and small
+// NOTE: this is O(N^2 * log length) per event. Fine for a simulator/lab and small
 // fuzz runs; optimize (incremental / sampled checks) if long runs get slow.
 
 func (s *Sim) violate(format string, args ...any) {

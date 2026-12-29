@@ -59,6 +59,11 @@ reproducible.
 
 ![ForgeDB architecture](docs/architecture.svg)
 
+ForgeDB shares its core `raft/` state-machine and `sim/` deterministic-simulator
+lineage with [`raft-lab`](https://github.com/ANAXMD/raft-lab) (its interactive
+WebAssembly browser visualizer companion), and extends that core with a
+checksummed WAL (`wal/`) and bounded per-client KV deduplication (`kv/`).
+
 - `raft/` — pure Raft state machine with no clock, network, disk, goroutine,
   or global-randomness dependency. Drivers feed `Tick`, `Step`, and `Propose`,
   and consume state changes through `Ready`/`Advance` (separating uncommitted
