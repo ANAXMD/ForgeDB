@@ -1,13 +1,26 @@
 # ForgeDB
 
-ForgeDB is a Go implementation and test laboratory for the Raft consensus
-protocol. It combines a deterministic fault-injection simulator, a pure Raft
-state machine, a crash-recoverable write-ahead log, a replicated key/value
-state machine, and a Porcupine linearizability test.
+ForgeDB is a Go-based Raft consensus engineering lab focused on correctness
+under faults, WAL crash durability, and linearizable state-machine execution.
 
-The project is intentionally an engineering prototype: it demonstrates and
-tests consensus, durability primitives, and state-machine behavior. It is not
-yet a production database server and does not expose a network client API.
+- **Pure Raft + deterministic fault simulation**: A zero-I/O `raft` state
+  machine (`PreVote`, `CheckQuorum`, bounded `AppendEntries`, `RejectHint`)
+  driven by a seed-reproducible discrete-event simulator that injects delays,
+  drops, duplicates, partitions, and crashes while continuously checking
+  `ElectionSafety`, `LeaderCompleteness`, `LogMatching`, and
+  `StateMachineSafety`.
+- **Crash-recoverable WAL**: Checksummed record framing with torn-tail
+  truncation, fail-stop mid-log corruption detection, and all-or-nothing split
+  batches (`>16 MiB`). The simulator exercises these recovery guarantees on
+  every node crash and restart; the real-filesystem implementation also
+  performs parent-directory fsync.
+- **Linearizable KV + Porcupine verification**: A replicated key/value state
+  machine with one retained deduplication record per client, verified with
+  Porcupine across concurrent clients, leader failovers, and node restarts.
+
+> **Scope:** ForgeDB is deliberately an engineering prototype and test
+> laboratory—it does not include a real network transport, a server process,
+> log compaction/snapshots, or an external client API.
 
 ## Requirements
 
